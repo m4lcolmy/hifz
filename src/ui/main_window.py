@@ -51,6 +51,7 @@ from src.audio import ModelLoaderThread, TranscriberWorker
 from src.core.quran import QuranIndex
 from src.core.debug import log
 from src.core.page_map import PageMap
+from src.core.matching import match_for_mode
 
 
 class MainWindow(QMainWindow):
@@ -77,6 +78,10 @@ class MainWindow(QMainWindow):
         self.processor = None
         self.model = None
         self._listening = False
+        self._finishing = False
+        self._session_id = 0
+        self._next_engine = None
+        self._closing = False
         self._audio_source: QAudioSource | None = None
         self._audio_io = None
         self._chunk_detector: SlidingWindowBuffer | None = None
@@ -379,9 +384,11 @@ class MainWindow(QMainWindow):
         """
         if name == getattr(self.model, "name", None):
             return
-        if self._listening:
+        if self._listening or self._finishing:
+            self._next_engine = name
             self._stop_listening()
             self.listen_btn.setChecked(False)
+            return
         log.event("SETTINGS", f"engine -> {name}")
         self.listen_btn.setEnabled(False)
         self.model = None
@@ -477,6 +484,7 @@ class MainWindow(QMainWindow):
         self._worker.moveToThread(self._worker_thread)
         self._chunk_ready.connect(self._worker.process_chunk)
         self._worker.result_ready.connect(self._on_result)
+        self._worker.finished.connect(self._finish_listening)
         self._worker.error.connect(self._on_worker_error)
         self._worker_thread.start()
 
@@ -510,6 +518,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
+            self._session_id += 1
             self._tracker.reset()
             self._chunk_detector = SlidingWindowBuffer()
             self._recorder = self._new_recorder() if self._record else None
@@ -528,10 +537,16 @@ class MainWindow(QMainWindow):
         self._set_status("Listening…", "recording")
 
     def _stop_listening(self):
+        if not self._listening:
+            return
         self._listening = False
+        self._finishing = True
+        self.listen_btn.setEnabled(False)
         self._settle_timer.stop()
         self._set_btn_style(False)
 
+        # Read the tail still held by Qt before closing the capture device.
+        self._on_audio_data()
         # Stop mic
         if self._audio_source is not None:
             self._audio_source.stop()
@@ -539,24 +554,22 @@ class MainWindow(QMainWindow):
             self._audio_io = None
 
         # Flush any remaining speech
-        if self._chunk_detector is not None:
-            leftover = self._chunk_detector.flush()
-            if leftover:
-                self._chunk_ready.emit({
-                    "audio": leftover.data,
-                    "window": leftover,
-                    "mode": self._tracker.mode,
-                    "context_surah": self._tracker.last_surah,
-                    "context_ayah": self._tracker.last_ayah,
-                    "context_word_index": self._tracker.last_word_index,
-                })
-            self._chunk_detector = None
+        leftover = self._chunk_detector.flush() if self._chunk_detector else None
+        self._chunk_detector = None
+        self._chunk_ready.emit({
+            "audio": leftover.data if leftover else b"",
+            "window": leftover,
+            "session": self._session_id,
+            "final": True,
+        })
 
-        # Commit any verdicts that were waiting for a better audio window —
-        # otherwise a mistake in the final word is never shown.
-        # Commits verdicts that were waiting for a better audio window —
-        # otherwise a mistake in the final word is never shown. It paints the
-        # page itself; the HTML it returns has nowhere left to go.
+    def _finish_listening(self, session: int):
+        """Settle and save only after the final ASR result has been consumed."""
+        if session != self._session_id or not self._finishing:
+            return
+        self._finishing = False
+        self.listen_btn.setEnabled(True)
+
         self._tracker.finalize()
 
         if self._recorder is not None:
@@ -570,7 +583,6 @@ class MainWindow(QMainWindow):
             if where is not None:
                 print(f"Session recording → {where}")
                 self._set_status(f"Recorded \u2192 {where.name}", "idle")
-                return
 
         if log.enabled:
             log.event("SESSION", "listening stopped")
@@ -578,9 +590,13 @@ class MainWindow(QMainWindow):
             # The name, not the path. The path is the tooltip — the bar is for
             # glancing at, and a full path there is just a wide grey smear.
             self._set_status(f"Ready \u00b7 {Path(log.path).name}", "idle")
-            return
-
-        self._set_status("Ready", "idle")
+        else:
+            self._set_status("Ready", "idle")
+        if self._closing:
+            self.close()
+        elif self._next_engine is not None:
+            engine, self._next_engine = self._next_engine, None
+            self._switch_engine(engine)
 
     # ── Audio data handling ────────────────────────────────────────────
 
@@ -600,10 +616,7 @@ class MainWindow(QMainWindow):
             self._chunk_ready.emit({
                 "audio": window.data,
                 "window": window,
-                "mode": self._tracker.mode,
-                "context_surah": self._tracker.last_surah,
-                "context_ayah": self._tracker.last_ayah,
-                "context_word_index": self._tracker.last_word_index,
+                "session": self._session_id,
             })
 
     # ── Transcription results ──────────────────────────────────────────
@@ -616,6 +629,16 @@ class MainWindow(QMainWindow):
 
     def _on_result(self, result: dict):
         """Display transcription result with Quran verification coloring."""
+        if (result.get("session") != self._session_id
+                or not (self._listening or self._finishing)):
+            return
+        text = result["text"]
+        context = (self._tracker.last_surah, self._tracker.last_ayah,
+                   self._tracker.last_word_index)
+        decision = match_for_mode(self._quran_index, text, self._tracker.mode, context)
+        log.match(decision.mode, context, decision.match, decision.skip_reason)
+        result = dict(result, match=decision.match, mode=decision.mode,
+                      attempted=decision.attempted)
         self._tracker.on_result(result)
         self._show_mode()
         if self._recorder is not None:
@@ -633,8 +656,11 @@ class MainWindow(QMainWindow):
     # ── Cleanup & Resize ───────────────────────────────────────────────
 
     def closeEvent(self, event):
-        if self._listening:
+        if self._listening or self._finishing:
+            self._closing = True
             self._stop_listening()
+            event.ignore()
+            return
         self._teardown_worker()
         log.close()
         super().closeEvent(event)
