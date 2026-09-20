@@ -14,10 +14,22 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QLoggingCategory
+from PyQt6.QtGui import QIcon
 
 from src.core.debug import log, enable_from_env_or_args
 from src.ui.style import STYLESHEET, app_font
 from src.ui import MainWindow
+
+
+def app_icon():
+    """The icon rendered from packaging/hifz.svg, at the sizes a desktop uses."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        path = os.path.join(here, "packaging", "icons", f"hifz-{size}.png")
+        if os.path.exists(path):
+            icon.addFile(path)
+    return icon
 
 
 def main():
@@ -38,6 +50,12 @@ def main():
     qInstallMessageHandler(message_handler)
 
     app = QApplication(sys.argv)
+    # The desktop entry's icon, and the name the window manager files the
+    # window under — without these the taskbar shows a generic Python cog
+    # instead of the launcher's icon.
+    app.setApplicationName("Hifz")
+    app.setDesktopFileName("hifz")
+    app.setWindowIcon(app_icon())
     app.setFont(app_font())
     app.setStyleSheet(STYLESHEET)
 

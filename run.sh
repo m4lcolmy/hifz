@@ -3,6 +3,10 @@
 # Hifz - Launcher
 # Auto-activates conda environment and runs the app
 
+# Run from the project, wherever the launcher was called from — the desktop
+# entry starts in $HOME, and app.py is a relative path.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+
 # Find conda installation
 CONDA_PATH=$(which conda 2>/dev/null)
 if [ -z "$CONDA_PATH" ]; then

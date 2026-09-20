@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Hifz app icon: a Mushaf page, uncovered above, still hidden below. -->
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F3D34"/>
+      <stop offset="1" stop-color="#132620"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FDFCF8"/>
+      <stop offset="1" stop-color="#F7F2E6"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#ink)"/>
+
+  <!-- the page -->
+  <rect x="56" y="36" width="144" height="184" rx="10" fill="url(#page)"/>
+  <!-- the page's gold frame, the Mushaf's own furniture -->
+  <rect x="68" y="48" width="120" height="160" rx="4" fill="none" stroke="#A98B4F" stroke-width="3"/>
+
+  <!-- surah banner: never hidden -->
+  <rect x="80" y="60" width="96" height="20" rx="4" fill="#A98B4F" opacity="0.22"/>
+  <rect x="92" y="68" width="72" height="4" rx="2" fill="#A98B4F"/>
+
+  <!-- recited lines, in the Mushaf's own ink -->
+  <g fill="#1B1B1F">
+    <rect x="80" y="94"  width="96" height="7" rx="3.5"/>
+    <rect x="80" y="112" width="96" height="7" rx="3.5"/>
+    <rect x="104" y="130" width="72" height="7" rx="3.5"/>
+  </g>
+  <!-- the one word got wrong, marked where it was said -->
+  <rect x="80" y="130" width="18" height="7" rx="3.5" fill="#DC2626"/>
+
+  <!-- still hidden: the part not yet recited -->
+  <g fill="#1B1B1F" opacity="0.13">
+    <rect x="80" y="148" width="96" height="7" rx="3.5"/>
+    <rect x="80" y="166" width="96" height="7" rx="3.5"/>
+    <rect x="80" y="184" width="60" height="7" rx="3.5"/>
+  </g>
+</svg>
