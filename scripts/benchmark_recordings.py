@@ -104,6 +104,19 @@ EXPECTATIONS = [
                 partial=True),
     Expectation("nisa 11 from the middle", 4, (11, 11), (), "starts mid-ayah",
                 partial=True),
+    # The inheritance ayah recited whole with five mistakes put in on purpose,
+    # and the only case here with more than one. Every one of them is a class
+    # ERROR-TAXONOMY.md named and Suite 1 covers: two fawāsil swapped for each
+    # other (يُوصِينَ/تُوصُونَ, both ways), two fractions swapped for each other
+    # (السُّدُسُ/الثُّلُثِ, both ways), and one divine name for its neighbour
+    # (حَكِيمٌ for حَلِيمٌ). Before the work in SUITE1-FINDINGS.md the app found
+    # three of the five; the two it missed were the two the reciter would
+    # least have forgiven — a sixth where the Quran says a third, and the
+    # wrong name of Allah — and it missed them by saying nothing at all.
+    Expectation("nisa 12 five deliberate mistakes", 4, (12, 12),
+                ((4, 12, 21), (4, 12, 45), (4, 12, 63), (4, 12, 72),
+                 (4, 12, 87)),
+                "5 mistakes: fasila both ways, fraction both ways, حَلِيمٌ"),
     Expectation("qadr 1-2", 97, (1, 2), (), ""),
     Expectation("qafirun with auzu basmala", 109, (1, 1), (), "isti'adha + basmala first"),
     # The first case in this corpus recorded in real conditions rather than

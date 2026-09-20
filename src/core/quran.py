@@ -18,8 +18,11 @@ from src.config import (
     DISCOVERY_SHORT_NGRAM, DISCOVERY_SHORT_MAX_WORDS,
     TRACKING_WINDOW, TRACKING_MAX_GAP, TRACKING_MIN_MATCHES,
     TRACKING_WEAK_EVIDENCE, TRACKING_WEAK_MAX_DRIFT,
+    TRACKING_FALLBACK_MIN_MATCHES,
+    TRACKING_LOOKBACK, TRACKING_GAP_PER_ANCHOR_WORD,
     DISCOVERY_SOLO_AYAH, PRELOCK_LOOKBACK_WORDS, PRELOCK_MIN_MATCHES,
-    ECHO_LOOKBACK, SKIP_RESUME_WORDS,
+    ECHO_LOOKBACK, ECHO_MIN_RUN, SKIP_RESUME_WORDS,
+    JUMP_DIAGNOSIS_WORDS,
 )
 
 
@@ -43,6 +46,15 @@ class VerseMatch:
     ayah_id: int
     start_offset: int     # Word index where the chunk started matching
     words: list[WordResult]
+    #: False when nothing in the chunk could account for the reciter having
+    #: moved and it was laid on the next expected word instead. The words are
+    #: worth showing and the position is not worth trusting, so the tracker
+    #: scores them and counts a miss — see TRACKING_FALLBACK_MIN_MATCHES.
+    anchored: bool = True
+    #: (surah, ayah) the reciter's own wrong words belong to — he slid into a
+    #: similar verse. None when they belong nowhere in particular, which is an
+    #: ordinary mistake. See JUMP_DIAGNOSIS_WORDS.
+    slid_into: tuple[int, int] | None = None
 
 
 # The basmala, normalized. It is a numbered ayah only at 1:1, but it is
@@ -126,6 +138,99 @@ def _charge_lone_resumes(opcodes: list, min_resume: int) -> list:
                 continue
         out.append((op, i1, i2, j1, j2))
         i += 1
+    return out
+
+
+def _echoed_indices(trans_norm: list[str], history: list[str]) -> set[int]:
+    """Transcription positions where the model is repeating itself.
+
+    Windows overlap by nearly their whole length, so a window re-emits text
+    it has already produced — and because its output is one continuous
+    transcription, the repeat is always at an *end* of it. Two shapes, and
+    both are about order and position rather than vocabulary:
+
+      - a head that carries straight on from the words already gone by, which
+        is what the overlap itself produces;
+      - a tail of ECHO_MIN_RUN words or more that runs back into text behind.
+
+    Both bounds matter. A lone word matching something behind is ordinary
+    Quran, not an echo — see ECHO_MIN_RUN. And a run *between* two correctly
+    aligned stretches is not one either, whatever it repeats: the window did
+    not end there, so nothing was cut. That case is a hafiz reciting an
+    earlier phrase of the ayah in place of the one due, which in 4:11 —
+    فَلِأُمِّهِ الثُّلُثُ for فَلِأُمِّهِ السُّدُسُ, five words apart — is the mistake
+    itself, word for word.
+
+    `history` is the reference text immediately before this window followed by
+    the words of the window already accounted for, so it reads as one run.
+    """
+    echoed: set[int] = set()
+
+    for size in range(min(len(trans_norm), len(history)), 0, -1):
+        if trans_norm[:size] == history[-size:]:
+            echoed.update(range(size))
+            break
+
+    # Longest tail first — a shorter suffix of the same echo says no more.
+    for start in range(len(trans_norm) - ECHO_MIN_RUN + 1):
+        run = trans_norm[start:]
+        if any(history[j:j + len(run)] == run
+               for j in range(len(history) - len(run) + 1)):
+            echoed.update(range(start, len(trans_norm)))
+            break
+
+    return echoed
+
+
+def _word_opcodes(heard: list[str], reference: list[str]) -> list:
+    """Minimum-edit alignment, with the unrecited reference tail free.
+
+    SequenceMatcher maximises matching runs without paying for the words it
+    skips. A single مِنْ can therefore carry a noisy tail past five reference
+    words. Here a substitution costs one, and every skipped/extra word costs
+    one too. Exact joined words may change spacing without changing letters.
+    Ties prefer more exact words, then fewer gaps.
+    """
+    n, m = len(heard), len(reference)
+    costs = [[(10**6, 0, 0)] * (m + 1) for _ in range(n + 1)]
+    previous = {}
+    costs[0][0] = (0, 0, 0)
+    for i in range(n + 1):
+        for j in range(m + 1):
+            cost, matches, gaps = costs[i][j]
+            moves = []
+            if i < n and j < m:
+                same = heard[i] == reference[j]
+                moves.append((i + 1, j + 1, (cost + (not same), matches - same, gaps)))
+                for span in (2, 3):
+                    if j + span <= m and heard[i] == ''.join(reference[j:j + span]):
+                        moves.append((i + 1, j + span, (cost, matches - span, gaps)))
+                    if i + span <= n and ''.join(heard[i:i + span]) == reference[j]:
+                        moves.append((i + span, j + 1, (cost, matches - 1, gaps)))
+            if i < n:
+                moves.append((i + 1, j, (cost + 1, matches, gaps + 1)))
+            if j < m:
+                moves.append((i, j + 1, (cost + 1, matches, gaps + 1)))
+            for ni, nj, score in moves:
+                if score < costs[ni][nj]:
+                    costs[ni][nj] = score
+                    previous[ni, nj] = (i, j)
+    j = min(range(m + 1), key=lambda k: (costs[n][k], k))
+    i, steps = n, []
+    while i or j:
+        pi, pj = previous[i, j]
+        op = ('insert' if pi == i else 'delete' if pj == j else
+              'equal' if i - pi == j - pj == 1 and heard[pi] == reference[pj]
+              else 'replace')
+        steps.append((op, pi, i, pj, j))
+        i, j = pi, pj
+    out = []
+    for op, i1, i2, j1, j2 in reversed(steps):
+        if out and (out[-1][0] == op or (out[-1][0] != 'equal' and op != 'equal')):
+            old, pi, _, pj, _ = out.pop()
+            out.append((op if op == old else 'replace', pi, i2, pj, j2))
+        else:
+            out.append((op, i1, i2, j1, j2))
     return out
 
 
@@ -385,8 +490,12 @@ class QuranIndex:
         if context_pos is None:
             return None
 
-        # Search window: from current position backwards (overlap) to ahead
-        window_start = max(0, context_pos - len(trans_norm))
+        # Search window: back over the line being recited (TRACKING_LOOKBACK)
+        # and TRACKING_WINDOW words ahead. The lookback has to cover more than
+        # the transcription itself, or the nearer occurrence of a repeated
+        # phrase is not in the window and jumping forward is the only answer
+        # the matcher is able to give.
+        window_start = max(0, context_pos - max(TRACKING_LOOKBACK, len(trans_norm)))
         window_end = min(len(self._flat), context_pos + TRACKING_WINDOW + 1)
 
         if window_start >= window_end:
@@ -395,47 +504,183 @@ class QuranIndex:
         # Extract local window of normalized words
         window_norm = [self._flat[i][0] for i in range(window_start, window_end)]
 
-        # Use SequenceMatcher on this small local window only
-        sm = difflib.SequenceMatcher(None, trans_norm, window_norm)
-        blocks = sm.get_matching_blocks()
-
-        if not blocks or blocks[0].size == 0:
-            return None
-
-        match_count = sum(b.size for b in blocks)
-        if match_count < TRACKING_MIN_MATCHES:
-            return None
-
-        # Anchor on the LONGEST run of matching words, not the first one.
-        # Ayahs share opening words — 83:14 and 83:18 both start with كَلَّا —
-        # so anchoring on the first match lets a single common word drag the
-        # whole alignment onto the wrong ayah, and every following word is
-        # then compared against the wrong reference.
-        anchor = max(
-            (b for b in blocks if b.size > 0),
-            key=lambda b: (b.size, -b.a),
-            default=None,
-        )
+        anchor = self._choose_anchor(trans_norm, window_norm,
+                                     window_start, context_pos)
         if anchor is None:
-            return None
+            return self._carry_on(trans_words, trans_norm, window_norm,
+                                  window_start, context_pos)
 
         best_start = max(0, window_start + anchor.b - anchor.a)
 
-        # A chunk full of mis-transcribed words may still align by coincidence
-        # somewhere in the window. Only trust a thin match if it lands where
-        # the reciter already was; otherwise it drags the pointer off course.
-        if (match_count <= TRACKING_WEAK_EVIDENCE
-                and abs(best_start - context_pos) > TRACKING_WEAK_MAX_DRIFT):
-            return None
+        # A reading here beats a better one elsewhere. A run of words that
+        # exists both at the pointer and somewhere else is a mixed-up fasila,
+        # not a move: closing 2:182 with 2:181's `إِنَّ اللَّهَ سَمِيعٌ عَلِيمٌ` is
+        # four words verbatim sixteen back, and closing 2:226 with 2:227's is
+        # four words seven ahead. Both took the position with them and scored
+        # a mixed-up fasila as perfect recitation — one by relocating into the
+        # ayah before, one by calling it a skip and gap-filling six words.
+        #
+        # Distance cannot separate those from a real move: a line back and a
+        # borrowed fasila sit the same sixteen words apart. What separates
+        # them is that a reciter who has really gone somewhere leaves nothing
+        # behind at the pointer, while one who borrowed a fasila said the
+        # ayah's own lead-in first — so ask what the chunk does HERE, laid
+        # straight down with no alignment to flatter it.
+        if (self._lines_up(trans_norm, window_norm,
+                           context_pos - window_start)
+                >= TRACKING_FALLBACK_MIN_MATCHES):
+            return self._build_match(context_pos, trans_words)
 
         # If the match starts ahead of the pointer, the reciter skipped words.
         # Report them as gap-filled so the caller can mark them as missed and
         # keep the pointer in sync instead of losing the position entirely.
         gap_start = None
-        if context_pos < best_start <= context_pos + TRACKING_MAX_GAP:
+        if context_pos < best_start:
             gap_start = context_pos
 
         return self._build_match(best_start, trans_words, gap_start=gap_start)
+
+    def _carry_on(self, trans_words, trans_norm, window_norm,
+                  window_start, context_pos) -> "VerseMatch | None":
+        """Score the chunk where the reciter already was — or not at all.
+
+        Reached when no run of words can account for him having moved. The
+        words were recited either way, and scoring them where he is, is what
+        turns a slip into a red word rather than a silent leap; dropping the
+        chunk says nothing at all, which is the one answer a hafiz cannot use.
+
+        But only where the chunk says he is still here. Laid straight on the
+        next expected word, TRACKING_FALLBACK_MIN_MATCHES of it have to land
+        on the word they are due against — otherwise this is a breath between
+        ayahs or a page turn, and inventing reds for those is worse than
+        silence. The match is returned unanchored, so the tracker shows the
+        words and still counts the miss that leads back to discovery.
+        """
+        if self._lines_up(trans_norm, window_norm,
+                          context_pos - window_start) < TRACKING_FALLBACK_MIN_MATCHES:
+            return None
+        return self._build_match(context_pos, trans_words, anchored=False)
+
+    def _slid_into(self, words: list[WordResult]) -> tuple[int, int] | None:
+        """The ayah the reciter's own words belong to, if he left this one.
+
+        A run of words reported wrong is one event when those words sit
+        consecutively somewhere else: he did not get five words wrong, he went
+        to 12:70. Everything needed is already here — the words he said, and
+        the n-gram index discovery searches. See JUMP_DIAGNOSIS_WORDS.
+        """
+        run: list[str] = []
+        for word in words:
+            if word.recited and word.reference and not word.is_correct:
+                run.append(normalize(word.recited))
+                if len(run) < JUMP_DIAGNOSIS_WORDS:
+                    continue
+                here = (word.surah_id, word.ayah_id)
+                for pos in self._ngram_index.get(
+                        tuple(run[-JUMP_DIAGNOSIS_WORDS:]), ()):
+                    _, _, s_id, a_id, _ = self._flat[pos]
+                    # Not the ayah he is already in. 4:12 says مِن بَعْدِ وَصِيَّةٍ
+                    # three times and بِهَا أَوْ دَيْنٍ three times, so a run
+                    # mis-heard anywhere in it finds itself a few words along
+                    # — and "you slid into 4:12" while reciting 4:12 is noise
+                    # dressed as a diagnosis.
+                    if (s_id, a_id) != here:
+                        return s_id, a_id
+            else:
+                run = []
+        return None
+
+    @staticmethod
+    def _lines_up(trans_norm, window_norm, at: int) -> int:
+        """How much of the chunk lands on the word it is due against.
+
+        Laid straight on the next expected word, with no alignment at all —
+        which is the question "is the reciter still here", asked in the one
+        way that cannot be answered by a run of words that happens to exist
+        somewhere else as well.
+        """
+        return sum(1 for i, heard in enumerate(trans_norm)
+                   if 0 <= at + i < len(window_norm) and window_norm[at + i] == heard)
+
+    @staticmethod
+    def _jump_is_paid_for(size: int, drift: int) -> bool:
+        """May an anchor of `size` words carry the pointer `drift` words on?
+
+        `drift` is how far ahead of the next expected word the alignment
+        starts — i.e. how many reference words the reciter would have to have
+        skipped for it to be true. Backwards and level cost nothing: that is
+        the reciter carrying on, or going back over a line — and how far back
+        is bounded by TRACKING_LOOKBACK already. Which of those two a backward
+        move is, distance cannot say, because a borrowed fasila sits exactly
+        as far back as the line before: track() decides it instead, on whether
+        the chunk also reads where the reciter already was.
+
+        One skipped word is always believed. Dropping a word is the commonest
+        thing a reciter does and the alignment barely moves, which is the same
+        judgement _charge_lone_resumes() makes about a run of one.
+
+        Past that a skip has to be paid for in the same coin _charge_lone_
+        resumes() asks for — words that line up consecutively — because the
+        two are the same claim made at different scales: that the reciter
+        really left the place he was and arrived somewhere else.
+        """
+        if drift <= 1:
+            return True
+        if size < SKIP_RESUME_WORDS:
+            return False
+        return drift <= min(size * TRACKING_GAP_PER_ANCHOR_WORD, TRACKING_MAX_GAP)
+
+    @staticmethod
+    def _choose_anchor(trans_norm, window_norm, window_start, context_pos):
+        """Pick the run of words that decides where the reciter is.
+
+        Longest first: ayahs share opening words — 83:14 and 83:18 both start
+        with كَلَّا — so anchoring on the first match lets a single common word
+        drag the whole alignment onto the wrong ayah.
+
+        Enumerate local runs, not difflib's single non-crossing chain: that
+        chain can hide every alternative to a common word farther ahead.
+        Tied runs prefer the alignment supported by the rest of this window,
+        then proximity. Only evidence at that SAME alignment breaks the tie.
+        """
+        blocks = []
+        for a, word in enumerate(trans_norm):
+            for b, reference in enumerate(window_norm):
+                if word != reference:
+                    continue
+                if a and b and trans_norm[a - 1] == window_norm[b - 1]:
+                    continue  # already covered by the start of this run
+                size = 1
+                while (a + size < len(trans_norm) and b + size < len(window_norm)
+                       and trans_norm[a + size] == window_norm[b + size]):
+                    size += 1
+                blocks.append(difflib.Match(a, b, size))
+
+        def start_of(block):
+            return max(0, window_start + block.b - block.a)
+        ranked = sorted(
+            blocks,
+            key=lambda b: (-b.size,
+                           -QuranIndex._lines_up(trans_norm, window_norm, b.b - b.a),
+                           abs(start_of(b) - context_pos), b.a),
+        )
+        for block in ranked:
+            start = start_of(block)
+            if not QuranIndex._jump_is_paid_for(block.size, start - context_pos):
+                continue
+            if (block.size == 1 and len(trans_norm) > TRACKING_WEAK_EVIDENCE
+                    and QuranIndex._lines_up(trans_norm, window_norm, block.b - block.a) < 2):
+                continue
+            # An overlapping window STARTS behind the pointer. Judge weak
+            # evidence by whether its span reaches the pointer, not whether
+            # its first word does; otherwise an eight-word overlap is refused
+            # in favour of a lone مِنْ ahead of it.
+            distance = max(start - context_pos,
+                           context_pos - (start + len(trans_norm)), 0)
+            if block.size <= TRACKING_WEAK_EVIDENCE and distance > TRACKING_WEAK_MAX_DRIFT:
+                continue
+            return block
+        return None
 
     def rematch_near(self, transcription: str, surah: int, ayah: int,
                      word_index: int,
@@ -560,6 +805,7 @@ class QuranIndex:
         flat_pos: int,
         trans_words: list[str],
         gap_start: int | None = None,
+        anchored: bool = True,
     ) -> "VerseMatch | None":
         """Build a VerseMatch from a flat position and transcription words.
 
@@ -589,6 +835,7 @@ class QuranIndex:
             self._flat[i][0] for i in range(max(0, flat_pos - ECHO_LOOKBACK), flat_pos)
         ]
         words = self._compare_words(trans_words, ref_data, preceding)
+        slid_into = self._slid_into(words)
 
         # Prepend skipped reference words, oldest first
         if gap_start is not None and gap_start < flat_pos:
@@ -615,6 +862,8 @@ class QuranIndex:
             ayah_id=start_a_id,
             start_offset=start_offset,
             words=words,
+            anchored=anchored,
+            slid_into=slid_into,
         )
 
     def find_and_compare(self, transcription: str, context_surah: int | None = None, context_ayah: int | None = None, context_word_index: int | None = None) -> VerseMatch | None:
@@ -641,10 +890,8 @@ class QuranIndex:
         trans_norm = [normalize(w) for w in trans_words]
         ref_norm = [normalize(w) for w in ref_words]
 
-        matcher = difflib.SequenceMatcher(None, trans_norm, ref_norm)
         results: list[WordResult] = []
-        opcodes = _charge_lone_resumes(
-            list(matcher.get_opcodes()), SKIP_RESUME_WORDS)
+        opcodes = _word_opcodes(trans_norm, ref_norm)
 
         for op, i1, i2, j1, j2 in opcodes:
             if op == "equal":
@@ -704,15 +951,16 @@ class QuranIndex:
                 # echo became "وَالَّذِينَ recited as فَمَنِ" and "هُمْ recited as
                 # ابْتَغَى": two words of 23:8 painted red, the pointer dragged
                 # to 23:8:1, and the ayah's remaining three words never scored.
-                # A word we have already heard is not evidence about the word
-                # it happens to line up against.
-                echoed = set(ref_norm[:j1]) | set(preceding or ())
+                # A *run* we have already heard is not evidence about the
+                # words it happens to line up against. A single one is: see
+                # ECHO_MIN_RUN for the mistakes that cost.
+                echoed = _echoed_indices(
+                    trans_norm, list(preceding or ()) + ref_norm[:j1])
 
                 for k in range(max(i2 - i1, j2 - j1)):
                     ti = i1 + k if i1 + k < i2 else None
                     tj = j1 + k if j1 + k < j2 else None
-                    if (ti is not None and tj is not None
-                            and trans_norm[ti] in echoed):
+                    if ti is not None and tj is not None and ti in echoed:
                         # Report the reference word as not heard rather than
                         # as recited wrongly: amber, and the pointer stays put.
                         ti = None
@@ -824,8 +1072,24 @@ class QuranIndex:
         # ending and continuing pronounces it, both correct, and which one is
         # heard depends only on where the audio window cut.
         #
-        # Tanween stays — it is a letter's worth of sound, not a vowel mark,
-        # and dropping it would hide a real ending error.
-        t = re.sub("[\u064E\u064F\u0650]", "", t)
+        # Tanween goes with them, and for the same reason. It was kept on the
+        # grounds that it is a letter's worth of sound rather than a vowel
+        # mark — true mid-phrase, and not true at a stop, which is where it
+        # matters: دَيْنٍ stopped on is pronounced دَيْنْ. Keeping it forgave a
+        # case ending written as a short vowel (يَوْمِ / يَوْمَ) and charged the
+        # same case ending written as tanween. 4:12 closes three clauses on
+        # أَوْ دَيْنٍ, every one a natural stop, and all three came back red for
+        # correct recitation in logs/hifz-20260920-133028.log.
+        #
+        # It gives away less than that old comment feared. Only the two
+        # letterless tanween merge, ٌ and ٍ; the accusative is written with an
+        # alef, and an alef is a letter, so عَلِيمًا and عَلِيمٌ still differ —
+        # which is the ending swap a hafiz actually makes, between
+        # وَكَانَ اللَّهُ عَلِيمًا حَكِيمًا and وَاللَّهُ عَلِيمٌ حَكِيمٌ.
+        #
+        # Measured over the twelve benchmark recordings: 8.6% -> 7.2% false
+        # alarms, coverage unmoved at 99.7%, both deliberate mistakes still
+        # caught.
+        t = re.sub("[\u064E\u064F\u0650\u064B\u064C\u064D]", "", t)
 
         return t

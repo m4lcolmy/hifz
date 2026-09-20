@@ -1,6 +1,7 @@
 import unittest
 
 from src.core.arabic import normalize, split_words
+from src.config import ECHO_LOOKBACK
 from src.core.quran import QuranIndex
 
 
@@ -104,6 +105,38 @@ class OrthographyTests(unittest.TestCase):
         """Stopping on a word drops its case ending — correct tajweed."""
         self.assertTrue(self.same("يَوْمِ", "يَوْمَ"))
         self.assertTrue(self.same("عَلَيْهِمَ", "عَلَيْهِمْ"))
+
+    def test_tanween_is_waqf_too(self):
+        """Tanween was kept on the grounds that it is a letter's worth of
+        sound rather than a vowel mark. True mid-phrase; not true at a stop,
+        which is where it matters — دَيْنٍ stopped on is pronounced دَيْنْ.
+
+        The old rule forgave a case ending written as a short vowel and
+        charged the same case ending written as tanween. 4:12 ends three of
+        its clauses on أَوْ دَيْنٍ, every one of them a natural stop, and all
+        three were painted red in
+        logs/hifz-20260920-133028.log for correct recitation.
+        """
+        self.assertTrue(self.same("دَيْنْ", "دَيْنٍ"))
+        self.assertTrue(self.same("دَيْنِ", "دَيْنٍ"))
+
+    def test_what_forgiving_tanween_costs_and_what_it_does_not(self):
+        """Stated rather than discovered later — and it is narrower than the
+        rule it replaced assumed.
+
+        Only the two letterless tanween are given away: `عَلِيمٌ` and `عَلِيمٍ`
+        now read alike, so a nominative recited as a genitive is not reported.
+        The accusative is not, because it is written with an alef — a letter,
+        which survives every rule here. So `عَلِيمًا` for `عَلِيمٌ`, the ending
+        swap a hafiz actually makes between `وَكَانَ اللَّهُ عَلِيمًا حَكِيمًا` and
+        `وَاللَّهُ عَلِيمٌ حَكِيمٌ`, is still caught.
+
+        And letters still decide everything else: حَكِيمٌ for حَلِيمٌ is one
+        letter and is reported, which is what this session was testing.
+        """
+        self.assertTrue(self.same("عَلِيمٌ", "عَلِيمٍ"))     # given away
+        self.assertFalse(self.same("عَلِيمًا", "عَلِيمٌ"))   # kept: the alef
+        self.assertFalse(self.same("حَكِيمٌ", "حَلِيمٌ"))    # kept: a letter
 
     def test_shadda_does_not_block_the_sequence_rules(self):
         """78:35 is spelled لَّا — lam, fathah, SHADDA, alef.
@@ -225,6 +258,188 @@ class WrongWordNotASkipTests(unittest.TestCase):
         last = [w for w in match.words if w.recited][-1]
         self.assertEqual(last.reference, "الْعَالَمِينَ")
         self.assertTrue(last.is_correct)
+
+
+class JumpMustBePaidForTests(unittest.TestCase):
+    """A forward jump is a claim that the reciter left one place and arrived
+    at another, and it has to be paid for in the same coin a skipped run is:
+    reference words that line up consecutively.
+
+    Both cases below are taken from session logs, not invented. Both moved
+    the pointer past where the reciter was, uncovered words he had not yet
+    recited and tinted them skipped, and then matched nothing he said until
+    the miss timer gave up and fell back to discovery.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.index = QuranIndex()
+
+    def test_one_repeated_word_cannot_move_the_pointer(self):
+        """logs/hifz-20260920-105448.log at 175.9s, the last line of page 80.
+
+        4:19 says أَن twice — إِلَّا أَن يَأْتِينَ at word 17 and فَعَسَىٰ أَن
+        تَكْرَهُوا at word 26. Reciting the first, that single word carried the
+        position to the second: four words gap-filled, 4:19:25 reported
+        missed, and twenty-one failed matches after it.
+        """
+        match = self.index.track("إِلَّا أَنْ يَأْتِينَ", 4, 19, 20)
+        self.assertIsNotNone(match, "the words were recited and must be scored")
+        self.assertEqual(match.start_offset, 16,
+                         "anchored on the far أَن instead of the near one")
+        self.assertFalse([w for w in match.words if w.is_gap_filled],
+                         "nothing was skipped — the reciter had not moved")
+
+    def test_a_noisy_overlap_does_not_anchor_on_a_lone_word_ahead(self):
+        # The five-mistake 4:12 recording, 43.77s: this window still contains
+        # 4:12:58 أَوْ and :60 فَلِكُلِّ. Choosing :67 مِنْ instead moves the
+        # pointer six words ahead; the next window takes it to :79, and the
+        # rest of the ayah turns red before it has even been recited.
+        match = self.index.track(
+            "أَوْ أَخُمْ أَوْ أُخْتُمْ فَلِكُلِّ وَاهِدٍ مِنْ مَسْكُونٍ", 4, 12, 62)
+        self.assertIsNotNone(match)
+        placed = {w.reference_index: w for w in match.words if w.is_correct}
+        self.assertIn(60, placed)
+        self.assertLessEqual(max(w.reference_index for w in match.words
+                                 if w.recited and w.reference_index is not None), 63)
+
+    def test_a_common_phrase_further_on_cannot_take_the_position(self):
+        """logs/hifz-20260920-105210.log at 45.5s, recorded in
+        logs/session-20260920-105359/.
+
+        Reciting 4:15's ...أَوْ يَجْعَلَ اللَّهُ, the model returned
+        أَيِّجْ عَلَى اللَّهِ. عَلَى اللَّهِ is also 4:17:2-3, so two words
+        fourteen ahead took the pointer into the ayah after next, gap-filling
+        everything between.
+        """
+        match = self.index.track(
+            "حَتَّى يَتَوَفَّىهُنَّ الْمَوْتَ أَيِّجْ عَلَى اللَّهِ", 4, 15, 19)
+        if match is not None:
+            self.assertEqual(match.ayah_id, 15,
+                             "two coincidental words moved the position")
+
+    def test_the_mutashabih_slip_is_scored_where_it_was_said(self):
+        """Reciting 4:15 and sliding into 4:16 — فَإِن تَابَا وَأَصْلَحَا in
+        place of لَهُنَّ سَبِيلًا — is the mistake this app most needs to catch.
+        It must read as a wrong word where the reciter was, not as a jump to
+        where the words belong.
+        """
+        match = self.index.track(
+            "أَوْ يَجْعَلَ اللَّهُ فَإِن تَابَا وَأَصْلَحَا", 4, 15, 17)
+        self.assertIsNotNone(match)
+        self.assertEqual((match.surah_id, match.ayah_id, match.start_offset),
+                         (4, 15, 17))
+
+    def test_a_skip_no_anchor_can_account_for_is_refused(self):
+        """83:13 straight to 83:18 is twenty-five words. Past TRACKING_MAX_GAP
+        that is not a skip but a different position, and discovery — which
+        checks that a phrase is unique before believing it — is the only thing
+        entitled to say so. The old code moved there silently and, because the
+        gap was too big to fill, reported nothing skipped at all.
+
+        What happens instead is that the words are scored where the reciter
+        was, the chunks that follow match nothing, and the miss timer hands
+        the position to discovery — which is the only route by which a jump
+        of that size is allowed to happen.
+        """
+        match = self.index.track("كَلَّا إِنَّ كِتَابَ الْأَبْرَارِ", 83, 13, 6)
+        self.assertNotEqual(getattr(match, "ayah_id", None), 18,
+                            "twenty-five words were skipped without evidence")
+
+
+class EchoedWordsTests(unittest.TestCase):
+    """The rule ECHO_LOOKBACK serves: the model repeating itself.
+
+    Windows overlap by nearly their whole length, so at a window tail the
+    model re-emits text it has already produced. The constant's comment has
+    described this case since it was written and nothing tested it, so the
+    rule could be changed in either direction without anything noticing.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.index = QuranIndex()
+
+    def _compare(self, trans: str, surah: int, ayah: int, word_index: int):
+        """Compare `trans` against the words *after* (surah, ayah, word_index).
+
+        Goes through `_compare_words` rather than `track()` because that is
+        where the rule lives: the anchor rules refuse this transcription
+        before the comparison is ever reached, so a test through `track()`
+        would assert the wrong guard and pass whatever the echo rule did.
+        """
+        pos = self.index._find_context_pos(surah, ayah, word_index)
+        ref = [self.index._flat[i][1:] for i in range(pos, pos + 8)]
+        preceding = [self.index._flat[i][0]
+                     for i in range(max(0, pos - ECHO_LOOKBACK), pos)]
+        return self.index._compare_words(split_words(trans), ref, preceding)
+
+    def test_a_repeated_run_is_not_charged_against_what_comes_next(self):
+        """23:7 ends الْعَادُونَ and the next window came back
+        "الْعَادُونَ فَمَنِ ابْتَغَى" — 23:7's own opening again. Paired off
+        positionally that echo condemned two words of 23:8 and dragged the
+        pointer past the other three.
+        """
+        words = self._compare("الْعَادُونَ فَمَنِ ابْتَغَىٰ", 23, 7, 6)
+        charged = [w for w in words if w.recited and not w.is_correct]
+        self.assertEqual(charged, [], "an echo was charged as a wrong word")
+
+    def test_a_lone_repeated_word_is_still_a_mistake(self):
+        """The other half of the rule, and the one it used to get wrong.
+
+        4:11 reads فَلِأُمِّهِ الثُّلُثُ, and السُّدُسُ — the word a hafiz is most
+        likely to put there — occurs twelve words earlier in the same ayah.
+        Treating every word seen recently as an echo meant a sixth recited
+        where the Quran says a third was reported as nothing at all.
+
+        13.9% of all 77,432 word positions in the Quran repeat a word from
+        the previous 25, so this is not a corner: it is most of the book.
+        """
+        words = self._compare(
+            "أَبَوَاهُ فَلِأُمِّهِ السُّدُسُ فَإِن كَانَ", 4, 11, 38)
+        said = {w.reference_index: w for w in words if w.recited}
+        self.assertIn(41, said, "the wrong word was never reported")
+        self.assertFalse(said[41].is_correct)
+        self.assertEqual(normalize(said[41].recited), "السدس")
+
+
+class SlidIntoTests(unittest.TestCase):
+    """Naming the ayah a reciter slid into — and not naming one otherwise."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.index = QuranIndex()
+
+    def test_a_slide_names_the_ayah_the_words_belong_to(self):
+        """12:59 and 12:70 open with the same three words and then fork. The
+        reciter did not get five words wrong; he went to 12:70."""
+        match = self.index.track(
+            "وَلَمَّا جَهَّزَهُم بِجَهَازِهِمْ جَعَلَ السِّقَايَةَ فِي رَحْلِ أَخِيهِ",
+            12, 58, 8)
+        self.assertEqual(match.slid_into, (12, 70))
+
+    def test_a_run_repeated_inside_the_same_ayah_is_not_a_slide(self):
+        """logs/hifz-20260920-133028.log at 53.8s, reciting the end of 4:12.
+
+        The model returned `مِنْ مَسْمُنٍ فَإِنْ كَانُوا أَكْثَرَ` — and
+        فَإِن كَانُوا أَكْثَرَ really is 4:12:64-66, twenty words back inside the
+        ayah being recited. 4:12 is 88 words that say مِن بَعْدِ وَصِيَّةٍ three
+        times and بِهَا أَوْ دَيْنٍ three times, so a mis-heard run finds itself
+        a few words along without anyone having gone anywhere.
+
+        "You slid into 4:12" while reciting 4:12 is noise dressed as a
+        diagnosis, and this is the ayah where a hafiz can least afford it.
+        """
+        text = "مِنْ مَسْمُنٍ فَإِنْ كَانُوا أَكْثَرَ"
+        # Tracking now refuses this stale pointer: one مِنْ is no evidence
+        # for placing five words here. Exercise the diagnosis independently
+        # so its same-ayah guard remains covered even after that repair.
+        self.assertIsNone(self.index.track(text, 4, 12, 85))
+        from src.core.arabic import split_words
+        match = self.index._build_match(self.index._pos_map[(4, 12, 83)],
+                                       split_words(text))
+        self.assertIsNotNone(match)
+        self.assertIsNone(match.slid_into)
 
 
 class MatchForModeTests(unittest.TestCase):

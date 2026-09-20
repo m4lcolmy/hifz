@@ -26,6 +26,73 @@ class FakeClock:
         return self.now
 
 
+class LiveRelocationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.index = QuranIndex()
+        cls.pages = PageMap()
+
+    def setUp(self):
+        self.board = DummyMushafView()
+        self.clock = FakeClock()
+        self.tracker = RecitationTracker(self.board, self.pages, self.index, clock=self.clock)
+
+    def feed(self, text):
+        from src.core.matching import match_for_mode
+        t = self.tracker
+        d = match_for_mode(self.index, text, t.mode,
+                           (t.last_surah, t.last_ayah, t.last_word_index))
+        t.on_result(dict(text=text, match=d.match, attempted=d.attempted, mode=d.mode))
+        self.clock.advance(0.2)
+
+    def test_a_confident_wrong_lock_is_reconsidered(self):
+        # An-Nasr, from the fetched whole-surah recording. Tracking keeps
+        # matching إِذَا جَاءَ in Az-Zukhruf and never accumulates a miss.
+        self.tracker.set_position(43, 38, 3)
+        self.feed('إِذَا جَاءَ نَصْرُ اللَّهِ')
+        self.feed('إِذَا جَاءَ نَصْرُ اللَّهِ وَالْفَتْحُ')
+        self.assertEqual((self.tracker.last_surah, self.tracker.last_ayah), (110, 1))
+        self.assertEqual(self.tracker.mode, 'tracking')
+
+    def test_a_single_clipped_bigram_does_not_load_the_wrong_page(self):
+        self.feed('إِذَا جَاءَنَا')
+        self.assertEqual(self.board.loaded_pages, [])
+        self.feed('إِذَا جَاءَ نَصْرُ اللَّهِ')
+        self.assertEqual(self.tracker.last_surah, 110)
+        self.assertNotIn(self.pages.get(43, 38), self.board.loaded_pages)
+
+    def test_revision_jump_does_not_wait_for_the_four_second_miss_timer(self):
+        self.tracker.set_position(15, 8, 5)
+        self.feed('إِنَّ فِي ذَٰلِكَ لَآيَاتٍ لِلْمُتَوَسِّمِينَ')
+        self.feed('فِي ذَٰلِكَ لَآيَاتٍ لِلْمُتَوَسِّمِينَ')
+        self.assertEqual((self.tracker.last_surah, self.tracker.last_ayah), (15, 75))
+        self.assertEqual(self.tracker.mode, 'tracking')
+
+    def test_a_repeated_clipped_bigram_is_still_not_a_location(self):
+        for _ in range(3):
+            self.feed('وَمَا أَدْرَى')
+        self.assertEqual(self.board.loaded_pages, [])
+        self.feed('وَمَا أَدْرَاكَ مَا الْقَارِعَةُ')
+        self.assertEqual(self.tracker.last_surah, 101)
+
+    def test_one_misheard_letter_cannot_turn_a_good_lock_into_a_jump(self):
+        # Whole-surah Al-Adiyat: لما في الصدور happens to be unique to 10:57,
+        # but the local ما في الصدور is only one misheard letter away.
+        self.tracker.set_position(100, 10, 3)
+        for _ in range(3):
+            self.feed('وَحُصِّ لَمَا فِي الصُّدُورِ')
+        self.assertEqual(self.tracker.last_surah, 100)
+
+    def test_a_mutashabih_mistake_does_not_move_to_the_borrowed_verse(self):
+        self.tracker.set_position(12, 58, 8)
+        for _ in range(3):
+            self.feed('وَلَمَّا جَهَّزَهُم بِجَهَازِهِمْ جَعَلَ السِّقَايَةَ فِي رَحْلِ أَخِيهِ')
+        self.tracker.finalize()
+        self.assertEqual(self.tracker.last_ayah, 59)
+        for i in range(3, 8):
+            self.assertIs(self.board.final().get((12, 59, i)), False)
+
+
 def settle(tracker):
     """Let the audio windows that could still revise these verdicts go by.
 

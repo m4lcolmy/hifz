@@ -99,6 +99,51 @@ DISCOVERY_SHORT_MAX_WORDS = 3        # max transcription length allowed to use i
 
 TRACKING_WINDOW = 25         # max words ahead of pointer in tracking mode
 TRACKING_MAX_GAP = 20        # max words the reciter may skip and still be tracked
+# ...and how far BACK the window reaches. It used to be the length of the
+# transcription itself — three to six words — against twenty-five forward, and
+# that asymmetry is what made a jump the only answer the matcher could give.
+#
+# The mistake this app most needs to catch is the mutashabih slip: sliding out
+# of the ayah you are on into a similar one further down. The phrase you say
+# genuinely occurs in both places, so the only thing that can tell them apart
+# is which occurrence is nearer to where you already were — and with six words
+# of lookback the nearer one is usually outside the window entirely. Measured
+# across the 17 session logs: every one of the four large jumps (14-20 words)
+# was a repeated phrase — فإن كان لكم, من بعد وصية توصون, يا أيها الذين آمنوا,
+# على الله — whose earlier occurrence the window could not see.
+#
+# A Mushaf line is seven to ten words, so this covers the line being recited
+# and the one before it: far enough to recognise a reciter repeating himself,
+# short enough that the pointer cannot be dragged back into an ayah he left.
+TRACKING_LOOKBACK = 16
+# What a forward jump costs in evidence.
+#
+# `_charge_lone_resumes` already says a skipped run is believed only when
+# SKIP_RESUME_WORDS reference words line up consecutively after it — but it
+# says so in _compare_words(), which runs *after* track() has already chosen
+# where to jump. The rule was enforced on the word alignment inside a chunk
+# and not on the jump that moves the pointer.
+#
+# So the same rule is charged at the point the jump is made. An anchor shorter
+# than SKIP_RESUME_WORDS may not move the pointer forward at all, and a longer
+# one may carry it this many words per word of anchor. Measured over 8,935
+# tracking decisions in logs/: 21 produced a forward jump, and 14 of those
+# (67%) rested on a SINGLE matched word — من, بعد, ومن, وما, لكم, ان, ولا,
+# الله — inside transcriptions that were otherwise noise. One of the commonest
+# words in the Quran landing three words further on is arithmetic, not a skip.
+#
+# The factor is what separates the two: it has to be loose enough for a real
+# skip and tight enough for the four big jumps. Reciting 83:15 and carrying on
+# from 83:18 — كَلَّا إِنَّ كِتَابَ الْأَبْرَارِ لَفِي عِلِّيِّينَ, six words in a row —
+# claims sixteen skipped words and is plainly true; six consecutive words are
+# not coincidence in any text. Against that, the largest wrong jump in the
+# logs was four words of anchor claiming twenty. Three words of skip per word
+# of evidence admits the first (18 >= 16) and refuses the second (12 < 20),
+# and refuses the other three as well: 3 words claiming 15, 3 claiming 20,
+# 2 claiming 14. Anything past TRACKING_MAX_GAP is not a skip at all — that is
+# a different position, and discovery, which checks that a phrase is unique
+# before believing it, is the only thing entitled to say so.
+TRACKING_GAP_PER_ANCHOR_WORD = 3
 # Minimum words that must line up for a local match to be accepted. Tracking
 # is already anchored to a known pointer and only looks in a small window, so
 # demanding several matches mainly throws away the chunks that contain a
@@ -109,6 +154,23 @@ TRACKING_MIN_MATCHES = 1
 # Further away, one word is coincidence and following it derails the tracker.
 TRACKING_WEAK_EVIDENCE = 2     # matches at or below this count count as weak
 TRACKING_WEAK_MAX_DRIFT = 4    # words a weak match may sit from the pointer
+# When no run of words can account for the reciter having moved, the chunk
+# used to be dropped whole — and a dropped chunk is a mistake nobody hears
+# about. `_choose_anchor` can only rank the runs difflib hands it, and difflib
+# returns one monotone chain, so a longer run far away hides a shorter one at
+# the pointer completely. Reciting 4:12's فَإِن كَانَ لَكُمْ وَلَدٌ where لَهُنَّ is
+# due, the only run offered was three words twenty-three ahead; it could not
+# pay for the jump, there was nothing to fall through to, and five recited
+# words vanished — four of which line up exactly where the reciter already was.
+#
+# So the last resort is "he carried straight on": lay the chunk on the next
+# expected word and report the differences. It is only allowed where the chunk
+# says he is still here — this many of its words landing on the word they are
+# due against. Below that it is a breath between ayahs or a page turn, and
+# painting reds for those is worse than saying nothing. One word is not
+# enough for the same reason TRACKING_WEAK_EVIDENCE is 2: the commonest words
+# in the Quran land anywhere by arithmetic.
+TRACKING_FALLBACK_MIN_MATCHES = 2
 # How far past the last recognised word the pointer may follow an alignment.
 # A word the matcher could not recognise still gets paired with some reference
 # word, because the aligner always pairs what it is given — but which one it
@@ -232,14 +294,51 @@ PRELOCK_REVEAL_WORDS = 12
 # least ambiguous phrase there is, so one word is enough.
 DISCOVERY_SOLO_AYAH = True
 
+# ── Naming a jump ─────────────────────────────────────────────────────
+# A mutashabih slide is one mistake with an address, not a run of unrelated
+# wrong words. Reciting 12:59 and carrying on with 12:70's جَعَلَ السِّقَايَةَ فِي
+# رَحْلِ أَخِيهِ is five reds in a row, and the useful thing to tell a hafiz is
+# which ayah he went to — the app held the position, computed the whole
+# alignment, and threw that away.
+#
+# The evidence is a run of wrong words whose *recited* forms sit consecutively
+# somewhere else in the Quran. This many in a row is not coincidence, which is
+# the same judgement TRACKING_GAP_PER_ANCHOR_WORD makes about a skip; below it
+# the run is short enough to land anywhere by arithmetic. Must stay inside
+# DISCOVERY_NGRAM_SIZES — the lookup uses that index.
+JUMP_DIAGNOSIS_WORDS = 3
+
 # ── Echoed words ──────────────────────────────────────────────────────
 # At a window tail the model repeats text it has already heard: 23:7 ends
 # الْعَادُونَ and the next window came back "...الْعَادُونَ فَمَنِ ابْتَغَى" —
 # 23:7's own opening again. Paired off positionally that echo condemned two
-# words of 23:8 and dragged the pointer past the other three. A recited word
-# matching a reference word this far back is treated as an echo and reported
-# as not heard rather than as the word it lined up against.
-ECHO_LOOKBACK = 25
+# words of 23:8 and dragged the pointer past the other three. How far back a
+# recited word may be found and still be read as an echo.
+#
+# Bounded by the window, because that is the whole mechanism: a window can
+# only repeat audio it contains. WINDOW_MS is 4 s, which is five words at the
+# ~70 wpm the corpus was recorded at and eight at the fastest reciter in it,
+# so anything further back was never in the same window and cannot be an echo
+# of it. This was 25 — beyond any window, and far enough back to reach the
+# previous ayah's fasila, which is how closing 2:182 with 2:181's
+# `سَمِيعٌ عَلِيمٌ` read as the model repeating itself instead of as the
+# commonest mix-up in the Quran.
+ECHO_LOOKBACK = 8
+# ...but being found back there is not enough on its own. Almost any single
+# word will be: 13.9% of all 77,432 word positions in the Quran repeat a word
+# from the previous 25, and the repeats cluster exactly where a hafiz slips.
+# So the word that WAS the mistake kept being discarded as an echo — a reciter
+# saying السُّدُسُ where 4:11 reads الثُّلُثُ was reported as nothing at all, not
+# even amber, because السُّدُسُ occurs twelve words earlier in the same ayah.
+# What separates an echo from a repeat is order and position: this many heard
+# words in a row, in that same row in the text already gone by, AND at an end
+# of the window — the model's output is one continuous transcription, so what
+# it repeats is whatever the boundary cut. A repeat sandwiched between two
+# correctly aligned stretches is the reciter, not the model: in 4:11 that is
+# فَلِأُمِّهِ الثُّلُثُ said for فَلِأُمِّهِ السُّدُسُ, five words apart, which is the
+# mistake itself word for word. Below this length only the head of the window
+# counts, where the overlap alone guarantees a repeat.
+ECHO_MIN_RUN = 2
 
 # ── How much evidence before a word is painted red ────────────────────
 # Whose decision this is: not the model's. Measured across 19 session logs —
@@ -267,7 +366,7 @@ ECHO_LOOKBACK = 25
 #              is the class فَلَهُمْ/وَلَهُمْ belongs to, so it stops catching
 #              that mistake. Labelled honestly rather than called "lenient".
 #   follow     nothing is painted wrong. For reading along.
-STRICTNESS = "confirmed"
+STRICTNESS = "strict"
 
 STRICTNESS_LEVELS = {
     #                  windows that must    smallest difference   paint

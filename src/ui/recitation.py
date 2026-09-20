@@ -299,6 +299,7 @@ class RecitationTracker:
         # Set by finalize(): the reciter has stopped, so every word has had
         # every look it is ever going to get.
         self._session_over = False
+        self._location_candidate: set[tuple[int, int, int]] = set()
 
     # ── Strictness ─────────────────────────────────────────────────────
 
@@ -367,6 +368,7 @@ class RecitationTracker:
         self._revealed.clear()
         self._seen_at.clear()
         self._session_over = False
+        self._location_candidate.clear()
 
     def set_position(self, surah: int, ayah: int, word_index: int = 0):
         """Manually set position (e.g. user tapped on Mushaf).
@@ -381,6 +383,7 @@ class RecitationTracker:
         self._first_miss_at = None
         self._last_known = (surah, ayah, word_index)
         self._pending.clear()
+        self._location_candidate.clear()
 
     # ── Result handling ────────────────────────────────────────────────
 
@@ -398,6 +401,9 @@ class RecitationTracker:
         """
         text = result["text"]
         match = result["match"]
+
+        if self._quran_index is not None:
+            match = self._check_location(text, match)
 
         # Discovery mode: show what we hear until the position is pinned down
         if self._mode == "discovery":
@@ -422,7 +428,13 @@ class RecitationTracker:
         else:
             just_locked = False
 
-        if match is None:
+        # An unanchored match is a placement of last resort: nothing in the
+        # chunk could account for the reciter having moved, so its words are
+        # scored where he already was. Worth showing, not worth trusting — so
+        # it counts as a miss as well, and the timer that hands the position
+        # back to discovery keeps running. Without that a reciter who really
+        # has turned the page would be followed at the old one forever.
+        if match is None or not match.anchored:
             # Tracking mode but no local match. If this keeps happening the
             # reciter has moved somewhere we are not following — drop back to
             # discovery rather than staying stuck on a stale pointer.
@@ -431,6 +443,7 @@ class RecitationTracker:
             # and opening the next reads as a miss. Hearing it here is what
             # lets the next surah's bismillah line be painted.
             self._note_basmala(text)
+            self._remember_unplaced(text)
             if result.get("attempted", True):
                 now = self._clock()
                 if self._first_miss_at is None:
@@ -461,13 +474,16 @@ class RecitationTracker:
                     self.last_surah = None
                     self.last_ayah = None
                     self.last_word_index = -1
+                    match = None   # the position it was placed at is gone
 
-            return self._render() + (
-                f'<p align="right" dir="rtl" style="margin-top:0px; margin-bottom:6px;">{text}</p>'
-            )
+            if match is None:
+                return self._render() + (
+                    f'<p align="right" dir="rtl" style="margin-top:0px; margin-bottom:6px;">{text}</p>'
+                )
+        else:
+            self._misses = 0
+            self._first_miss_at = None
 
-        self._misses = 0
-        self._first_miss_at = None
         self._absorb(match)
         if just_locked:
             # After _absorb, not before: the page the words live on is loaded
@@ -475,7 +491,86 @@ class RecitationTracker:
             self._reveal_head(match)
         if self.last_surah is not None:
             self._last_known = (self.last_surah, self.last_ayah, self.last_word_index)
-        return self._render()
+        return self._render() + self._slide_note(match)
+
+    @staticmethod
+    def _location_evidence(match):
+        """Consecutive exact words supporting this placement, and their IDs."""
+        longest = run = 0
+        ids = set()
+        if match is not None:
+            for w in match.words:
+                if w.recited and w.reference and normalize(w.recited) == normalize(w.reference):
+                    run += 1
+                    longest = max(longest, run)
+                    ids.add((w.surah_id, w.ayah_id, w.reference_index))
+                else:
+                    run = 0
+        return longest, ids
+
+    def _check_location(self, text, local):
+        """Require consistent evidence for a weak first lock or a relocation.
+
+        A good local phrase still licenses mistakes beside it. Only when that
+        support disappears can a stronger global phrase move the pointer;
+        two overlapping windows must agree on at least two actual word IDs.
+        This also works while tracking confidently at the wrong location,
+        which the miss timer alone can never detect.
+        """
+        strength, ids = self._location_evidence(local)
+        if self._mode == 'discovery':
+            if local is None:
+                self._location_candidate.clear()
+                return None
+            whole_ayah = self._quran_index.words_in_range(
+                local.surah_id, local.ayah_id, local.ayah_id) <= len(ids)
+            if strength >= 3 or whole_ayah:
+                self._location_candidate.clear()
+                return local
+            previous, self._location_candidate = self._location_candidate, ids
+            # Repeating the same clipped bigram is not new evidence: وَمَا
+            # أَدْرَى recurs in several windows of Al-Qari'ah but names 46:9.
+            # Two overlapping bigrams may establish three distinct words.
+            return local if previous & ids and len(previous | ids) >= 3 else None
+
+        if strength >= 3:
+            self._location_candidate.clear()
+            return local
+        found = self._quran_index.discover(text)
+        better, places = self._location_evidence(found)
+        if better < 3 or better < strength + 2 or places == ids:
+            self._location_candidate.clear()
+            return local
+        previous, self._location_candidate = self._location_candidate, places
+        if len(previous & places) < 2:
+            if local is not None and local.anchored:
+                self._remember_unplaced(text)
+            return local
+        self._location_candidate.clear()
+        log.tracker(f"stronger phrase -> re-lock @ {found.surah_id}:{found.ayah_id}")
+        # Reuse the pre-lock recovery without clearing the old page or waiting
+        # four seconds in discovery. The same on_result call completes it.
+        self._mode = 'discovery'
+        return found
+
+    def _slide_note(self, match) -> str:
+        """Name the ayah the reciter's own words belong to, if he left this one.
+
+        A run of red words is the app knowing something it does not say. He
+        did not get five words wrong; he went to 12:70, and that is the one
+        thing he can act on — go and look at the two ayahs side by side, which
+        is what every list of mutashābihāt is for. See QuranIndex._slid_into.
+        """
+        if match.slid_into is None:
+            return ""
+        surah, ayah = match.slid_into
+        where = (self._quran_index.surah_label(surah)
+                 if self._quran_index is not None
+                 else self._surah_names.get(surah, surah))
+        return (
+            f'<p align="left" style="margin-top:0px; margin-bottom:6px; '
+            f'color:#b3742a;">↪ that is {where} {surah}:{ayah}</p>'
+        )
 
     def _note_basmala(self, text: str):
         """Did the reciter just open with the basmala?
@@ -802,22 +897,37 @@ class RecitationTracker:
     # ── Is this verdict safe to show as an error? ──────────────────────
 
     def _neighbours_clear(self, word_id) -> bool:
-        """Is this word surrounded by words we are confident about?
+        """Is the run of wrong words this one belongs to bounded by a word we
+        are confident about?
 
         Tilawa's rule (`correction.ts`): never condemn a word in a region you
         do not trust. A wrong verdict between two words that were themselves
         mis-heard is far more likely to be the alignment slipping than the
-        reciter erring — and both neighbours must be in the *same ayah*, so a
-        word at an ayah edge is never condemned on the strength of whatever
-        the neighbouring ayah happened to do.
+        reciter erring.
+
+        Asked of the *run*, not of the word. A run of wrong words is one
+        event, and the rule is about isolated noise — whereas word by word it
+        meant two wrong words side by side disqualified each other. A fasila
+        slip is by construction two wrong words at the end of an ayah, so the
+        second of them could never be reported at all: reciting
+        `وَكَانَ اللَّهُ غَفُورًا رَحِيمًا` where `عَلِيمًا حَكِيمًا` is due reported one
+        of the two. A mutashabih slide is a run of five or six, and reported
+        one of those too.
+
+        Neighbours stay inside the ayah: a word at an ayah edge is not
+        condemned on the strength of whatever the neighbouring ayah did.
         """
         surah, ayah, index = word_id
-        clear = 0
-        for neighbour in ((surah, ayah, index - 1), (surah, ayah, index + 1)):
-            entry = self._scored.get(neighbour)
-            if entry is not None and self._status(entry[1]) is True:
-                clear += 1
-        return clear >= 1
+        for step in (-1, 1):
+            i = index + step
+            while (entry := self._scored.get((surah, ayah, i))) is not None:
+                status = self._status(entry[1])
+                if status is True:
+                    return True      # the run is bounded by a word we read
+                if status is not False:
+                    break            # amber vouches for nothing
+                i += step            # another wrong word — same run, walk on
+        return False
 
     def _settled(self, word_id) -> bool:
         """Has this word had every look it is ever going to get?
