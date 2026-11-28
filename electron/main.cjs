@@ -38,7 +38,8 @@ function createWindow() {
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, sandbox: true },
   });
-  win.loadURL("app://hifz/index.html");
+  // HIFZ_DEV_URL=http://localhost:5173 runs the window against `npm run dev`, with live reload.
+  win.loadURL(process.env.HIFZ_DEV_URL || "app://hifz/index.html");
   // Links out of the app open in the browser, not in this window.
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
