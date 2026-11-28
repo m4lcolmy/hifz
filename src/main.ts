@@ -102,9 +102,8 @@ async function toggleListening(): Promise<void> {
     if (listener.listening) {
       await listener.stop();
     } else {
-      // A finished take starts clean, keeping the place if one was chosen.
-      if (recitation.phase === "following") recitation.placeAt(browsing.surah, browsing.ayah);
-      else if (recitation.phase === "searching") recitation.reset();
+      // A finished take starts clean, keeping the stretch it covered as the place.
+      recitation.nextTake();
       await listener.start((e) => recitation.handle(e));
     }
   } catch (e) {

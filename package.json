@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests",
     "fetch-model": "node scripts/fetch-model.mjs",
     "app": "vite build && electron .",
-    "eval": "node scripts/eval-recordings.mjs"
+    "eval": "node scripts/eval-recordings.mjs",
+    "eval:omissions": "node scripts/eval-omissions.mjs"
   },
   "dependencies": {
     "@tilawa/core": "1.0.0-rc.1",

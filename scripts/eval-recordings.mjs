@@ -4,6 +4,7 @@
 //   npm run eval                 # the place is found by listening
 //   npm run eval -- --placed     # the place is chosen first, as from the menu
 //   npm run eval -- --lite       # the lite (phone) model
+//   npm run eval -- --again      # the recording is the second take: recited once, stopped, recited again
 //   npm run eval -- --manifest tests/field/sobolev.json
 //                                # another corpus: learners reciting into phones
 //
@@ -22,6 +23,7 @@ import { globalIndex, key, wordsIn } from "../src/quran.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const records = join(root, "tests", "records");
 const placed = process.argv.includes("--placed");
+const again = process.argv.includes("--again");
 const tier = process.argv.includes("--lite") ? "spliced-clean-lite" : "spliced-clean";
 const manifestAt = process.argv.indexOf("--manifest");
 const manifestPath = manifestAt > 0 ? join(process.cwd(), process.argv[manifestAt + 1]) : join(records, "expectations.json");
@@ -77,6 +79,15 @@ for (const c of cases) {
   const samples = await decode(join(base, file));
   const page = new Recitation();
   if (placed) page.placeAt(c.surah, c.ayahs[0]);
+  if (again) {
+    // A first take of the same recording, then Start again as the app does it.
+    const first = tilawa.startFreeRecitation();
+    first.subscribe((e) => page.handle(e));
+    for (let i = 0; i < samples.length; i += 4800) first.pushAudio(samples.subarray(i, i + 4800), 16000);
+    await first.end();
+    first.dispose();
+    page.nextTake();
+  }
 
   const session = tilawa.startFreeRecitation();
   session.subscribe((e) => page.handle(e));
@@ -145,7 +156,7 @@ for (const c of cases) {
   totals.cpu += cpu / 1000;
 }
 
-console.log(`\n── ${tier}, place ${placed ? "chosen" : "found by listening"}, ${manifestPath.replace(root + "/", "")} ──`);
+console.log(`\n── ${tier}, place ${placed ? "chosen" : "found by listening"}${again ? ", second take" : ""}, ${manifestPath.replace(root + "/", "")} ──`);
 console.log(`coverage        ${totals.shown}/${totals.words} words shown (${((100 * totals.shown) / Math.max(1, totals.words)).toFixed(1)}%), full recordings only`);
 console.log(`planted         ${totals.caught}/${totals.planted} caught`);
 console.log(`false alarms    ${totals.alarms} of Tilawa's mistakes; ${totals.redWords}/${totals.seen} words coloured wrongly (${((100 * totals.redWords) / Math.max(1, totals.seen)).toFixed(1)}%)`);

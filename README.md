@@ -53,6 +53,10 @@ note says *"You seem to be reciting Yusuf 12:70 — Go there"*. To change place:
 Choosing the place first also helps with openings that occur in many places —
 a basmala, or a phrase repeated across surahs.
 
+When you stop and start again, the page starts clean and the ayahs you just
+recited stay the place: recite them once more, or carry on from where you
+stopped.
+
 **Space** starts and stops listening. While you are not reciting, the arrow
 keys turn the page.
 

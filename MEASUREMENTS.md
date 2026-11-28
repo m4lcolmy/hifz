@@ -13,6 +13,50 @@ The Whisper-era journal (v1, the Python app) is in git history: `git show
 fbc2d96:MEASUREMENTS.md`. Its numbers measured a different job (letter and
 diacritic errors included) and are not compared here.
 
+## 2026-11-28 — left-out words, and the second take
+
+**Why.** Reciting into tilawa.dev, Tilawa found left-out words; reciting into
+the app, it did not. Both run the same SDK the same way (`startFreeRecitation`,
+the same microphone settings), so the difference had to be in the app.
+
+**The corpus.** `npm run eval:omissions` cuts each word in turn out of the
+clean recordings in tests/records (every 4th word on the long 4:12-14 page)
+and replays the cut audio. Word timings come from aligning Tilawa's phonemes
+for the clean take to the reference. 144 left-out words.
+
+| | found |
+|---|---|
+| Tilawa, free recitation (as the app and tilawa.dev run it) | 127/144 (88%) |
+| the page, first take | 127/144 |
+| the page, second take, **before** | **90/144**, and 1,312 of 8,225 words shown |
+| the page, second take, after | 127/144, 8,237 words shown |
+
+Tilawa's own figure for learner clips is 87.5% (its model card); this lab set
+lands on the same number.
+
+**What was wrong.** After a take, the next one was placed at the *last* ayah
+recited, and the first words had to fall inside that ayah. Going over the same
+ayahs again (what a hifz student does after stopping) started before that
+ayah, so the page took the reciter for somewhere else: words stayed hidden and
+Tilawa's mistakes there were dropped as not being about this page.
+`npm run eval` never saw it because every recording starts on a fresh page.
+
+**The fix.** A new take is placed on the stretch the last one covered, from
+the ayah it began at to the ayah it reached (`Recitation.nextTake`); a mistake
+Tilawa confirms while the page is following another place is kept and shown if
+the reciter accepts "Go there". `npm run eval -- --again` replays every
+recording as a second take: 296/296 words shown, same mistakes as the first
+take.
+
+**What Tilawa misses.** 10 of the 17 misses are a word left out before Tilawa
+has locked: 1:1:2–1:2:3, 86:11:2, 76:7:2, 97:1:2, 83:1:2 — the second word of
+a take. A memorization session for the declared passage catches those
+(137/144 on the same set, passage = the recording's own ayahs). The app
+does not know where a passage ends, and with the passage open to the end of
+the surah the same set had not finished after 40 minutes of CPU (free
+recitation: about 10), so the app still uses free recitation. Not measured
+further.
+
 ## 2026-11-28 — Tilawa 1.0.0-rc.1, first measurement
 
 ### tests/records — 13 recordings in one voice

@@ -62,6 +62,16 @@ export class Recitation {
   /** Global index of the word the reciter last recited; null while searching. */
   private anchor: number | null = null;
   private heard = false;
+  /**
+   * Before anything is heard at a place: the words the first one may be in. A place chosen from the
+   * menu is one ayah; a new take is the stretch the last take covered, since a reciter either goes
+   * over it again or carries on from where they stopped.
+   */
+  private range: { from: number; to: number } | null = null;
+  /** The first word heard in this take: where the next take's range begins. */
+  private firstHeard: number | null = null;
+  /** Mistakes Tilawa confirmed while the page was following another place, kept for "Go there". */
+  private readonly unplaced = new Map<string, CheckerEvent>();
   private readonly words = new Map<number, WordState>();
   private readonly applied = new Map<string, Applied>();
   private away: { at: WordRef; since: number } | null = null;
@@ -120,10 +130,31 @@ export class Recitation {
 
   // ── What the reciter does ────────────────────────────────────────────
 
-  /** Start over at a place the reciter chose. */
-  placeAt(surah: number, ayah: number): void {
+  /** Start over at a place the reciter chose: an ayah, or ayahs up to `toAyah`. */
+  placeAt(surah: number, ayah: number, toAyah = ayah): void {
     this.clear();
-    this.anchor = globalIndex({ surah, ayah, word: 1 }) - 1;
+    this.placeRange(globalIndex({ surah, ayah, word: 1 }), globalIndex({ surah, ayah: toAyah, word: wordsIn(surah, toAyah) }));
+    this.emit();
+  }
+
+  /**
+   * A new take. The page starts clean; the place carries over as the stretch the last take
+   * covered, from the ayah it began at to the ayah it reached, so going over the same ayahs again
+   * and carrying on from where the reciter stopped are both followed. With no place yet, keep
+   * listening for one.
+   */
+  nextTake(): void {
+    if (this.anchor === null) return this.reset();
+    if (!this.heard || this.firstHeard === null) {
+      const range = this.range;
+      this.clear();
+      if (range) this.placeRange(range.from, range.to);
+      return this.emit();
+    }
+    const first = fromGlobal(this.firstHeard);
+    const last = fromGlobal(this.anchor);
+    this.clear();
+    this.placeRange(globalIndex({ ...first, word: 1 }), globalIndex({ ...last, word: wordsIn(last.surah, last.ayah) }));
     this.emit();
   }
 
@@ -138,8 +169,14 @@ export class Recitation {
     if (!this.suggestion) return;
     this.anchor = globalIndex(this.suggestion);
     this.heard = true;
+    this.firstHeard = this.anchor;
+    this.range = null;
     this.away = null;
     this.suggestion = null;
+    // What Tilawa found there while the page was elsewhere belongs on the page now.
+    const kept = [...this.unplaced.values()];
+    this.unplaced.clear();
+    for (const e of kept) this.onChecker(e);
     this.emit();
   }
 
@@ -165,14 +202,16 @@ export class Recitation {
       const top = e.observed[0];
       this.anchor = globalIndex(top.word);
       this.heard = true;
-      this.reveal(this.backfill(globalIndex(top.span.start)), this.anchor);
+      const from = this.backfill(globalIndex(top.span.start));
+      this.firstHeard = Math.min(from, this.anchor);
+      this.reveal(from, this.anchor);
       this.history = [];
       return true;
     }
 
     // The best-ranked candidate near the place. With a place chosen, Tilawa's
     // second guess at an ambiguous phrase is often the right one for us.
-    const near = e.observed.find((c) => this.isNear(globalIndex(c.word)) && this.fitsStart(c));
+    const near = e.observed.find((c) => (this.heard ? this.isNear(globalIndex(c.word)) : this.fitsStart(c)));
     if (near) {
       this.away = null;
       const hadSuggestion = this.suggestion !== null;
@@ -198,11 +237,18 @@ export class Recitation {
 
   private onChecker(e: CheckerEvent): boolean {
     if (e.state === "suspected") return false;
-    if (e.state === "resolved" || e.state === "uncertain") return this.withdraw(e.id);
+    if (e.state === "resolved" || e.state === "uncertain") {
+      this.unplaced.delete(e.id);
+      return this.withdraw(e.id);
+    }
     // Confirmed. Only for the place being followed: a mistake Tilawa judged
-    // while following the reciter somewhere else is not about this page.
+    // while following the reciter somewhere else is not about this page, but
+    // it is kept in case the reciter goes there.
     const g = globalIndex(e.location);
-    if (!this.words.has(g) && !(this.anchor !== null && this.isNear(g))) return false;
+    if (!this.words.has(g) && !(this.anchor !== null && this.isNear(g))) {
+      this.unplaced.set(e.id, e);
+      return false;
+    }
 
     switch (e.errorClass) {
       case "wrong_word":
@@ -228,9 +274,11 @@ export class Recitation {
 
     // First words at a chosen place: whatever Tilawa heard there is shown.
     if (!this.heard) {
-      this.reveal(Math.max(spanStart, anchor + 1), g);
+      const from = Math.max(spanStart, this.range?.from ?? anchor + 1);
+      this.reveal(from, g);
       this.anchor = g;
       this.heard = true;
+      this.firstHeard = Math.min(from, g);
       return true;
     }
 
@@ -277,16 +325,19 @@ export class Recitation {
   }
 
   /**
-   * At a chosen place, before anything has been heard there, only the chosen ayah will do. The
+   * At a chosen place, before anything has been heard there, only the chosen ayahs will do. The
    * place's neighbourhood is too wide a net for the first words: an isti'adha before Al-Kafirun
    * fits 113:1 four surahs on, and a short ayah of At-Tariq fits its own first ayah.
    */
   private fitsStart(c: PositionCandidate): boolean {
-    if (this.heard) return true;
-    const first = (this.anchor as number) + 1;
-    const ref = fromGlobal(first);
-    const d = globalIndex(c.word) - first;
-    return d >= 0 && d < wordsIn(ref.surah, ref.ayah) + this.limits.step;
+    const range = this.range as { from: number; to: number };
+    const g = globalIndex(c.word);
+    return g >= range.from && g <= range.to + this.limits.step;
+  }
+
+  private placeRange(from: number, to: number): void {
+    this.anchor = from - 1;
+    this.range = { from, to };
   }
 
   private isNear(g: number): boolean {
@@ -357,6 +408,9 @@ export class Recitation {
   private clear(): void {
     this.anchor = null;
     this.heard = false;
+    this.range = null;
+    this.firstHeard = null;
+    this.unplaced.clear();
     this.words.clear();
     this.applied.clear();
     this.away = null;

@@ -194,4 +194,56 @@ describe("mistakes", () => {
     expect(r.mistakes()).toEqual([]);
     expect(r.shownCount()).toBe(0);
   });
+
+  it("keeps a mistake found elsewhere for when the reciter goes there", () => {
+    const r = new Recitation();
+    let t = recite(r, w(74, 8, 1), 4);
+    for (let i = 0; i < 12; i++, t += 400) r.handle(pos(t, "locked", cand(w(12, 70, 1 + i))));
+    r.handle(check("far", "confirmed", "omitted_word", w(12, 70, 3)));
+    expect(r.mistakes()).toEqual([]);
+    r.moveToElsewhere();
+    expect(r.mistakes()).toEqual([{ word: w(12, 70, 3), mark: "omitted" }]);
+  });
+});
+
+describe("the next take", () => {
+  it("follows a reciter who goes over the same ayahs again", () => {
+    const r = new Recitation();
+    let t = recite(r, w(83, 1, 1), 2);
+    for (let a = 2; a <= 6; a++) t = recite(r, w(83, a, 1), 4, t);
+    r.nextTake();
+    expect(r.phase).toBe("placed");
+    expect(r.shownCount()).toBe(0);
+    // From the top again, with a word left out.
+    t = recite(r, w(83, 1, 1), 2);
+    t = recite(r, w(83, 2, 1), 4, t);
+    r.handle(check("o", "confirmed", "omitted_word", w(83, 2, 3)));
+    expect(r.phase).toBe("following");
+    expect(r.state(w(83, 1, 1))?.shown).toBe(true);
+    expect(r.mistakes()).toEqual([{ word: w(83, 2, 3), mark: "omitted" }]);
+  });
+
+  it("follows a reciter who carries on from where they stopped", () => {
+    const r = new Recitation();
+    let t = recite(r, w(74, 8, 1), 4);
+    t = recite(r, w(74, 9, 1), 4, t);
+    r.nextTake();
+    recite(r, w(74, 10, 1), 3);
+    expect(r.position).toEqual(w(74, 10, 3));
+    expect(r.state(w(74, 8, 1))?.shown).toBeFalsy();
+  });
+
+  it("keeps a chosen place that was never recited", () => {
+    const r = new Recitation();
+    r.placeAt(109, 1);
+    r.nextTake();
+    expect(r.phase).toBe("placed");
+    expect(r.position).toEqual(w(109, 1, 1));
+  });
+
+  it("keeps listening for a place when none was found", () => {
+    const r = new Recitation();
+    r.nextTake();
+    expect(r.phase).toBe("searching");
+  });
 });
