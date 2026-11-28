@@ -41,4 +41,10 @@ if [ ! -f dist/index.html ] || [ -n "$(find src index.html -newer dist/index.htm
   node_modules/.bin/vite build || fail "the build failed"
 fi
 
+# Ubuntu 23.10+ lets a program create the user namespace Electron's sandbox
+# needs only if an AppArmor profile says so. Without it Electron aborts.
+if ! unshare --user --map-root-user true 2>/dev/null && [ ! -f /etc/apparmor.d/hifz-electron ]; then
+  fail "Ubuntu needs a one-time permission for Electron's sandbox. In a terminal, run: sudo $(pwd)/packaging/allow-sandbox.sh"
+fi
+
 exec node_modules/.bin/electron . "$@"

@@ -66,6 +66,15 @@ npm run fetch-model     # Tilawa's models (93 MB), checked against their sha256
 ./run.sh                # builds if needed, then opens the app
 ```
 
+On Ubuntu 23.10 and newer, Electron's sandbox needs a one-time permission
+(the same kind VS Code and Chrome install for themselves). Without it the app
+aborts with *"The SUID sandbox helper binary was found, but is not configured
+correctly"*:
+
+```bash
+sudo packaging/allow-sandbox.sh
+```
+
 `./run.sh` does the first two steps by itself if they have not been done, so
 it is also what the desktop entry runs. To put Hifz in the applications menu:
 
