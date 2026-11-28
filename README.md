@@ -7,6 +7,22 @@ which you skipped.
 
 Everything runs on your machine. No audio leaves it.
 
+![Al-Hujurat 49:13 recited with one wrong word: the recited ayah is shown, the wrong word is marked red, and the rest of the page is still hidden](docs/screenshot.png)
+
+## What it is
+
+A web app in a desktop window. The app itself is a page written in
+TypeScript, HTML and CSS; [Electron](https://www.electronjs.org) gives it a
+window of its own, the microphone and an icon in the applications menu.
+
+- **Language:** TypeScript, built with Vite. No Python any more.
+- **Listening:** Tilawa's model runs inside the page with ONNX Runtime
+  (WebAssembly). Its files ship with the app, so it works offline.
+- **The page:** the 604 pages of the Madinah Mushaf, drawn from the QCF4
+  fonts in which every word is one glyph.
+- **Same code everywhere:** it also runs in a browser (`npm run dev`), and the
+  plan is to put the same build on Android and iPhone.
+
 ## The page
 
 Words start hidden and appear as you recite them. **Correct recitation is not
@@ -50,6 +66,15 @@ npm run fetch-model     # Tilawa's models (93 MB), checked against their sha256
 ./run.sh                # builds if needed, then opens the app
 ```
 
+On Ubuntu 23.10 and newer, Electron's sandbox needs a one-time permission
+(the same kind VS Code and Chrome install for themselves). Without it the app
+aborts with *"The SUID sandbox helper binary was found, but is not configured
+correctly"*:
+
+```bash
+sudo packaging/allow-sandbox.sh
+```
+
 `./run.sh` does the first two steps by itself if they have not been done, so
 it is also what the desktop entry runs. To put Hifz in the applications menu:
 
@@ -59,6 +84,10 @@ cp packaging/hifz.desktop ~/.local/share/applications/
 
 (`Exec=` in that file is an absolute path to this checkout; edit it if the
 project lives somewhere else.)
+
+Opened from the menu, there is no terminal to print to, so `run.sh` writes to
+`~/.cache/hifz/launch.log` and shows a notification if it cannot start. It
+uses your nvm Node when the system's is older than 20, as Ubuntu's is.
 
 The same app runs in a browser, which is the quickest way to work on it:
 

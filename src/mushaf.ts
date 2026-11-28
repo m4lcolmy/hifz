@@ -7,7 +7,7 @@
 // ayah markers, the surah banner and the bismillah are always shown: they are
 // the shape of the page, and hiding them tells the reciter nothing.
 
-import type { WordRef } from "./quran.ts";
+import { surah, type WordRef } from "./quran.ts";
 import type { WordState } from "./recitation.ts";
 
 interface QcfWord {
@@ -126,11 +126,14 @@ export class MushafView {
       row.style.gridRow = String(used < LINES ? line + Math.floor((LINES - used) / 2) : line);
 
       if (words.length === 1 && words[0].type === "surah_header") {
+        // Drawn, not set as text: see drawBanners().
         row.classList.add("banner");
-        const title = document.createElement("span");
+        const title = document.createElement("canvas");
         title.className = "title";
-        title.style.fontFamily = words[0].font;
-        title.textContent = String.fromCharCode(words[0].code);
+        title.dataset.font = words[0].font;
+        title.dataset.char = String.fromCharCode(words[0].code);
+        title.setAttribute("role", "img");
+        if (words[0].sura) title.setAttribute("aria-label", `سورة ${surah(words[0].sura).arabic}`);
         row.append(title);
         body.append(row);
         continue;
@@ -191,5 +194,44 @@ export class MushafView {
     this.sheet.style.height = `${h}px`;
     const content = w * 0.86;
     this.sheet.style.setProperty("--qcf", `${(100 * content) / this.widest}px`);
+    this.drawBanners();
+  }
+
+  /**
+   * The surah title, centred inside its frame by where its ink falls.
+   *
+   * The QBSML title glyphs overshoot their own em box — the name stands taller
+   * than the font says and sits off its centre — so a title sized and placed as
+   * text stuck out of the top and bottom of the frame. Drawn on a canvas, the
+   * glyph's real ink box is known (measureText's actualBoundingBox) and can be
+   * scaled to two thirds of the frame and centred on it.
+   */
+  private drawBanners(): void {
+    const dpr = window.devicePixelRatio || 1;
+    for (const c of this.sheet.querySelectorAll<HTMLCanvasElement>("canvas.title")) {
+      const { width, height } = c.getBoundingClientRect();
+      if (!width || !height) continue;
+      c.width = Math.round(width * dpr);
+      c.height = Math.round(height * dpr);
+      const ctx = c.getContext("2d");
+      if (!ctx) continue;
+      const text = c.dataset.char ?? "";
+      const family = `"${c.dataset.font}"`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = `100px ${family}`;
+      const at100 = ctx.measureText(text);
+      const inkW = at100.actualBoundingBoxLeft + at100.actualBoundingBoxRight;
+      const inkH = at100.actualBoundingBoxAscent + at100.actualBoundingBoxDescent;
+      if (!inkW || !inkH) continue;
+      const size = 100 * Math.min((height * 0.66) / inkH, (width * 0.8) / inkW);
+      ctx.font = `${size}px ${family}`;
+      const m = ctx.measureText(text);
+      ctx.fillStyle = getComputedStyle(c).color;
+      ctx.fillText(
+        text,
+        width / 2 - (m.actualBoundingBoxRight - m.actualBoundingBoxLeft) / 2,
+        height / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2,
+      );
+    }
   }
 }

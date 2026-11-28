@@ -148,7 +148,8 @@ svg {
 }
 
 .line.banner {
-  margin: 4px 9%;
+  margin: 2px 9%;
+  min-height: 0;
   border: 1.3px solid var(--gold);
   border-radius: 4px;
   outline: 0.7px solid var(--gold);
@@ -157,8 +158,9 @@ svg {
 }
 
 .banner .title {
-  font-size: calc(var(--qcf, 32px) * 1.05);
-  line-height: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
   color: var(--ink);
 }
 
