@@ -3,7 +3,7 @@ Type=Application
 Version=1.0
 Name=Hifz
 GenericName=Quran Recitation Trainer
-Comment=Recite from memory; it finds your place and marks the page
+Comment=Recite from memory; Tilawa follows you and marks the page
 Exec=/home/hashus/code/hifz/run.sh
 Path=/home/hashus/code/hifz
 Icon=hifz
@@ -11,9 +11,4 @@ Terminal=false
 Categories=Education;
 Keywords=quran;hifz;memorisation;memorization;recitation;mushaf;tajweed;
 StartupNotify=true
-StartupWMClass=Hifz
-Actions=Record;
-
-[Desktop Action Record]
-Name=Start and record the session
-Exec=/home/hashus/code/hifz/run.sh --record
+StartupWMClass=hifz

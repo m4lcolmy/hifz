@@ -1,0 +1,32 @@
+{
+  "name": "hifz",
+  "version": "2.0.0",
+  "productName": "Hifz",
+  "desktopName": "hifz.desktop",
+  "private": true,
+  "description": "Quran memorisation practice on a real Mushaf page, powered by Tilawa.",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tests",
+    "fetch-model": "node scripts/fetch-model.mjs",
+    "app": "vite build && electron .",
+    "eval": "node scripts/eval-recordings.mjs"
+  },
+  "dependencies": {
+    "@tilawa/core": "1.0.0-rc.1",
+    "onnxruntime-web": "1.30.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "electron": "45.5.0",
+    "onnxruntime-node": "1.30.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}
