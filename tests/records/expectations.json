@@ -1,0 +1,18 @@
+{
+  "_about": "What each recording in this folder contains. Words are 1-based, as Tilawa numbers them. `mistakes` are the words recited wrong on purpose; `skips` are passages really missing from the audio; `partial` means the audio does not cover the whole ayah range.",
+  "cases": [
+    { "file": "fatiha first 2 ayahs", "surah": 1, "ayahs": [1, 2], "mistakes": [], "note": "starts with bismillah" },
+    { "file": "tariq 11", "surah": 86, "ayahs": [11, 11], "mistakes": [], "note": "single short ayah" },
+    { "file": "baqarah ayahs 6-7", "surah": 2, "ayahs": [6, 7], "mistakes": [[2, 7, 10]], "note": "وَلَهُمْ recited with ف" },
+    { "file": "hujurat 13", "surah": 49, "ayahs": [13, 13], "mistakes": [[49, 13, 7]], "note": "mistake in وَأُنثَىٰ" },
+    { "file": "insan 7", "surah": 76, "ayahs": [7, 7], "mistakes": [] },
+    { "file": "kawthar 1", "surah": 108, "ayahs": [1, 1], "mistakes": [], "note": "3-word ayah, cold start" },
+    { "file": "muddathir 8-10", "surah": 74, "ayahs": [8, 10], "mistakes": [] },
+    { "file": "mutaffifin 1-19", "surah": 83, "ayahs": [1, 19], "mistakes": [], "skips": [[83, 14, 83, 17]], "partial": true, "note": "pauses between ayahs; the audio skips from 83:14 to 83:18" },
+    { "file": "nisa 11 from the middle", "surah": 4, "ayahs": [11, 11], "mistakes": [], "partial": true, "note": "starts mid-ayah" },
+    { "file": "nisa 12 five deliberate mistakes", "surah": 4, "ayahs": [12, 12], "mistakes": [[4, 12, 22], [4, 12, 46], [4, 12, 64], [4, 12, 73], [4, 12, 88]], "note": "fawasil swapped both ways, fractions swapped both ways, حَكِيمٌ for حَلِيمٌ" },
+    { "file": "qadr 1-2", "surah": 97, "ayahs": [1, 2], "mistakes": [] },
+    { "file": "qafirun with auzu basmala", "surah": 109, "ayahs": [1, 1], "mistakes": [], "note": "isti'adha and basmala first" },
+    { "file": "nisa 12-14 whole page", "surah": 4, "ayahs": [12, 14], "mistakes": [], "note": "room mic, fast pace; the reciter's own label, not checked by a second listen" }
+  ]
+}
